@@ -1,0 +1,984 @@
+---
+title: "MLB 2024 Season Baseball Analytics Dashboard"
+author: "Jacob Bloedorn, Leo Annett, Hieu Ngo"
+date: "`r Sys.Date()`"
+output: 
+  flexdashboard::flex_dashboard:
+    orientation: columns
+    vertical_layout: fill
+    theme: cosmo
+---
+
+```{r setup, include=FALSE}
+# Core dashboard and visualization libraries
+library(flexdashboard)
+library(ggplot2)
+library(plotly)
+library(knitr)
+library(kableExtra)
+
+# Data manipulation libraries
+library(dplyr)
+library(tidyr)
+library(data.table)
+library(broom)
+
+# Machine learning libraries
+library(e1071)       # Naive Bayes
+library(gmodels)     # CrossTable
+library(FNN)         # k-Nearest Neighbors
+library(caret)       # Confusion matrix utilities
+library(car)         # VIF and diagnostic plots
+library(glmnet)      # Ridge/Lasso regression
+library(pROC)        # ROC curves
+library(statmod)     # Quantile residuals
+library(viridis)     # Color palettes
+library(gridExtra)   # Grid arrangement for plots
+
+# Set global options
+knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE)
+```
+
+```{r, include=FALSE}
+set.seed(12)
+
+##Read in data and omit any NA values
+baseball_data <- read.csv("4seamfastball.csv")
+baseball_data <- na.omit(baseball_data)
+loess_data <- read.csv("loess.csv")
+loess_data <- na.omit(loess_data)
+
+
+s <- sample(1:nrow(baseball_data), round(nrow(baseball_data)*0.7))
+
+#Split into training and testing data
+trainData <- baseball_data[s, ]
+testData <- baseball_data[-s, ]
+train_vars <- trainData[, c( "n_ff_formatted", "ff_avg_speed","swords", "walk" )]
+test_vars <- testData[, c("n_ff_formatted","ff_avg_speed", "swords", "walk")]
+train_class <- trainData$pitch_hand
+test_class <- testData$pitch_hand
+
+#run naive bayes
+nb <- naiveBayes(train_vars, train_class)
+
+#Predict
+yhat <- predict(nb, testData)
+
+#Confusion matrix
+confusion <- CrossTable(yhat, test_class, prop.chisq = FALSE, prop.t = FALSE,
+prop.r = FALSE,
+dnn = c("predicted", "actual"))
+
+##Misclassification rate
+results_table <- table(yhat, test_class)
+misclassified <- (sum(results_table) - sum(diag(results_table))) / sum(results_table)
+misclassified
+
+```
+
+```{r, include=FALSE}
+set.seed(12)
+
+counter = 1
+MSE_vec1 <- rep(0,11)
+MSE_vec2 <- rep(0,11)
+span1 <- rep(0,11)
+span2 <- rep(0,11)
+
+##Run loess for any span through 0.25 to 0.75 for both degrees 1 and 2 and calculate the MSE
+for(i in seq(0.25, 0.75, by=0.05)){
+loess_model1 <- loess(fastball_avg_speed ~ z_swing_miss_percent, data = loess_data, span = i, degree = 1)
+loess_data1 <- predict(loess_model1, newdata = data.frame(z_swing_miss_percent = loess_data$z_swing_miss_percent))
+loess_model2 <- loess(fastball_avg_speed ~ z_swing_miss_percent, data = loess_data, span = i, degree = 2)
+loess_data2 <- predict(loess_model2, newdata = data.frame(z_swing_miss_percent = loess_data$z_swing_miss_percent))
+SSE_loess1 <- sum((loess_data1 - loess_data$fastball_avg_speed)^2)
+MSE_loess1 <- SSE_loess1 / length(loess_data$fastball_avg_speed)
+SSE_loess2 <- sum((loess_data2 - loess_data$fastball_avg_speed)^2)
+MSE_loess2 <- SSE_loess2 / length(loess_data$fastball_avg_speed)
+MSE_vec1[counter] <- MSE_loess1
+MSE_vec2[counter] <- MSE_loess2
+
+span1[counter] <- i
+span2[counter] <- i
+
+counter <- counter + 1
+}
+
+##Sort MSE values for both degree 1 and degree 2. 
+MSE_vec1<- sort(MSE_vec1)
+span1 <- span1[order(MSE_vec1)]
+MSE_vec2 <- sort(MSE_vec2)
+span2 <- span2[order(MSE_vec2)]
+df1 <- data.frame(MSE = MSE_vec1,span = span1)
+df1
+
+df2 <- data.frame(MSE= MSE_vec2, span= span2)
+kable(df2)
+```
+
+Intro Page 
+==========================================================================
+
+### Introduction to Data and Data Dictionary
+
+Our data is on different pitching statistics for a certain pitcher for the 2024 MLB season that have a minimum of 75 plate appearances. This data provides some pitcher specifics, basic stats such as hits allowed, and some more advanced stats. These advanced stats include categories such as quality of contact the batter they are facing makes, location of the pitches, information on their pitch arsenal (fastball, slider, curveball, etc.), and then the sources' very own statistical measures. You can access the data [here](https://baseballsavant.mlb.com/leaderboard/custom?year=2024&type=pitcher&filter=&min=q&selections=pa%2Ck_percent%2Cbb_percent%2Cwoba%2Cxwoba%2Csweet_spot_percent%2Cbarrel_batted_rate%2Chard_hit_percent%2Cavg_best_speed%2Cavg_hyper_speed%2Cwhiff_percent%2Cswing_percent&chart=false&x=pa&y=pa&r=no&chartType=beeswarm&sort=1&sortDir=desc). The csv files we used are [here](https://drive.google.com/drive/folders/1HM_x03ytwR1sQvwsBv_Ps0pcQMci27Xd?usp=sharing).
+
+Here are the variables we used in our dashboard and what these variables mean:
+
+Pitchers: 
+
+- 4-seam % : The percentage of 4-seam fastballs the pitcher threw in the 2024 season
+- 4-seam Avg MPH: The average 4-seam fastball speed the pitcher threw in the 2024 season in miles per hour
+- Swords: A quantification of when a pitcher forces a batter to take what is qualified as an ugly-looking swing
+- BB: Number of times a pitcher let a batter walk in the 2024 season
+- Throws: The pitchers dominant pitching hand
+- Zone Swing & Miss %: The percentage of pitches that were thrown in the pitch zone and swung at but missed by the batter in the 2024 season. This is essentially a strike but with the condition of the batter swinging at the ball and the ball being thrown within the pitch box.
+- Fastball Avg MPH: The average fastball speed the pitcher threw in the 2024 season in miles per hour
+- Earned Run Average (ERA): The average amount of earned runs allowed by a pitcher per 9 innings during the 2024 season.
+- Strikeout percentage: The percentage of a pitcher's batters faced resulting in a strike out during the 2024 season.
+- Player Age: The pitcher's age during the 2024 season. 
+- Expected Weighted On Base Average (xwOBA): An advanced metric based on a pitcher's quality of contact allowed, including exit velocity and launch angle.
+- Blasts: The amount of times a pitcher allowed batters to square up the ball with a rapid swing.
+- Squared up swings: How much of the maximum possible exit velocity (based on pitch speed and swing speed) a pitcher allowed batters to achieve. 
+- Average swing speed: The average bat speed of batters faced by a pitcher.
+- Out of zone swing and miss percent: The percentage of pitches thrown outside the strike zone resulting in the batter swinging and missing.
+- Hard hit percentage: The percentages of pitches hit with an exit velocity of at least 95 miles per hour.
+- Barrel rate: The percentage of pitches hit with an exit velocity of at least 98 miles per hour that meet a certain criteria for launch angle. For 98 mph, this angle must be between 26 and 30 degrees, and this range expands as the exit velocity increases.
+- Walk percentage: The percentage of a pitcher's plate appearances that resulted in base on balls in 2024. 
+- Weighted On-Base Average (wOBA): An advanced metric measuring the quality of offensive contributions allowed by a pitcher (hits and walks).
+- Sweet spot percentage: How often a pitcher allows hitters to create a launch angle between 8 and 32 degrees. 
+- EV50: The average exit velocity allowed by a pitcher on the softest 50% of their batted balls.
+- Adjusted exit velocity: The average of the maximums of 88 miles per hour (league average) and the actual exit velocity of each batted ball. 
+- Whiff percentage: The percentage of pitches resulting in a swing and miss.
+- Swing percentage: The percentage of pitches resulting in a swing.
+
+Hitters:
+
+- Pitches: the total count of that pitch type thrown
+- Hard hit percentage:the share of batted balls off that pitch classified as “hard hit”
+- Run value:the change in expected runs caused by that pitch, with positive values indicating run-producing outcomes and negative values indicating run preventing outcomes.
+- Piches_type: a binary indicator of whether the pitch was a four-seam fastball (“FF” or 1) or a slider (“SL” or 0).
+- pa: total Plate Appearances—a count of every time the batter came to the plate 
+- k_percent: Strikeout Rate—the percentage of plate appearances ending in a strikeout
+- bb_percent: Walk Rate—the percentage of plate appearances that resulted in a base on balls
+- isolated_power: ISO—a measure of raw power, calculated as slugging percentage minus batting average. It captures extra bases per at‐bat.
+- sprint_speed: Sprint Speed—the player’s maximum running velocity,  reflecting raw foot‐speed.
+
+Abstract
+=======================================================================
+
+This dashboard explores statcast data from the 2024 Major League Baseball season to answer a variety of questions about trends among both hitters and pitchers. 
+
+Jacob Bloedorn: Worked on the Naive Bayes and Loess pages. I’m currently a CMDA Senior from Northern Virginia. 
+
+For Naive Bayes, we hoped to solve the question of if we can predict the handedness of a pitcher given the predictors of percentage of 4-seam fastballs thrown, speed of 4-seam fastballs thrown, the number of swords thrown by the pitcher, and the number of walks allowed by the pitcher. We found that it was hard to predict left-handed pitchers, while easily predicting right handed pitchers. For Loess, we wanted to model and visualize the trend between fastball average speed and the percentage of times a batter swings and misses when the pitch is thrown in the pitch zone for a given pitcher. We found that using a span of 0.25 and degree of 2 had the lowest MSE and was able to visualize the upward trends while catching slight deviations in the data. With a span of 0.75, our visualization became almost linear for both degree 1 and 2. 
+
+Leo Annett: Worked on the kNN classification and multiple regression pages. I’m currently a CMDA junior from Yorktown, VA. 
+
+One of our questions was how effectively a set of nine variables including player age, in-zone swing and miss percentage, and hard hit percentage could be used to predict strikeout rate. After normalizing the data, we were able to create a multiple regression model that explained 83.6% of the variance in strikeout rate. We were also able to show that this relationship was linear and that its residuals were regularly distributed. We also wanted to predict earned run average (ERA) using k-nearest neighbors classification and a collection of eleven variables including strikeout percentage, walk percentage, and exit velocity. Upon normalizing our data and creating bins of low, medium, and high ERA values, our classification model was correct 81.29% of the time. 
+
+Hieu Ngo: Worked on the Ridge Regression and Logistic regression pages. I’m currently a CMDA junior from Vietnam.
+
+I was working on two research questions: Can we use logistic regression method to classify the pitch type(either 4-seam-fastball or slider) base on run value, pitches, whiff percent and hard hit percent  and Can ridge regression predict a hitter’s seasonal Plate Appearances using several metrics likes isolated power and sprint speed. For the first question I decided to use logistic regression to classify two pitch types which are 4 seam fastball and slider since they have the highest whiff percentage.  After cleaning up the data, I encoded two pitch types to 0 and 1 and modeled them with several key metrics like whiff percentage, total pitches, etc. Then I calculated the AUC value which is 0.964 implies the model did well in classification. For the ridge regression, I found out the coefficient of two key metrics: iso and sprint speed are 0.0226 and 0.00935 respectively. The model explained roughly 35 percent of deviance, indicating solid but not perfect predictive power.
+
+Naive Bayes
+=======================================================================
+
+Column
+-----------------------------------------------------------------------
+
+### Summary Statistics
+
+```{r}
+
+## Summary Statistics table 
+stats <- baseball_data %>%
+group_by(pitch_hand) %>%
+summarise(fourseamfastballPercentageMedian = median(as.numeric(n_ff_formatted)),
+fourseamfastballSpeedMedian = median(as.numeric(ff_avg_speed)),
+swordsMedian = median(as.numeric(swords)),
+walksMedian = median(walk),
+fourseamfastballPercentageQuant=quantile(as.numeric(n_ff_formatted), 0.25, na.rm = TRUE),
+fastballSpeedLowerQuant=quantile(as.numeric(ff_avg_speed), 0.25, na.rm = TRUE),
+swordsLowerQuant=quantile(as.numeric(swords), 0.25, na.rm = TRUE),
+walksLowerQuant=quantile(as.numeric(walk), 0.25,
+na.rm = TRUE),
+fourseamfastballPercentageUpperQuant=quantile(as.numeric(n_ff_formatted), 0.75, na.rm = TRUE),
+fourseamfastballSpeedUpperQuant=quantile(as.numeric(ff_avg_speed), 0.75, na.rm = TRUE),
+swordsUpperQuant=quantile(as.numeric(swords), 0.75, na.rm = TRUE),
+walksUpperQuant=quantile(as.numeric(walk), 0.75,
+na.rm = TRUE))
+
+transpose <- transpose(stats)
+rownames(transpose) <- colnames(stats)
+colnames(transpose) <- rownames(stats)
+kable(transpose, caption = "Summary Statistics")
+```
+
+### Confusion matrix(Predicted vs. Actual)
+
+```{r}
+##Prepare confusion matrix for display in dashboard
+display_confusion<- table(yhat, test_class)
+
+#Display confusion matrix
+kable(display_confusion, caption = "Predicted vs. Actual Confusion Matrix")
+
+```
+
+```{r}
+##Calculate posterior probabilities and the class the model will predict
+post_probs <- data.frame(predict(nb, newdata = baseball_data, type = "raw")[1:20, ],
+                         "predicted_hand" = predict(nb, newdata = baseball_data, type = "class")[1:20])
+
+## Display posterior probabilities and the class
+kable(post_probs, caption = "First 20 posterior probabilites and predicted class")
+```
+
+Column
+-----------------------------------------------------------------------
+
+### Predicted vs. Actual bar graph
+
+```{r}
+
+##Set up for predicted vs. actual graph
+df <- data.frame(predicted = yhat,
+       actual = test_class)
+
+##Plot predicted vs. actual bar graph
+pred_vs_actual <- ggplot(df, aes(x = actual, fill = predicted)) +
+  geom_bar( position = "dodge")
+ggplotly(pred_vs_actual)
+
+```
+
+### Discussion
+*Research Question: Can we predict a pitcher's handedness by using the percentage of 4-seam fastballs thrown, the average speed of the fastball, the amount of swords they cause, and the number of walks they allow?*
+
+In the top left, we have a summary statistic table for the four predictors we are using. Right above, we have a predicted vs. actual graph and to the left we have a confusion table and the first 20 posterior probabilities and predicted pitch hand. As we can see, the model does not do a great job of predicting left handed pitchers at all. Only about 4 left-handed pitchers were guessed properly, while the rest were not. However, 113 right handed pitchers out of 117 were guessed correctly. This is about a 97% classification rate. This could be attributed to a higher occurrence of right handed players. We can see this in our posterior probabilities, where almost all of them weigh in favor of predicting a right handed player. To put these results into application, left handed pitchers are highly regarded in major league baseball. For one, they are very rare and match up better against the more common right handed batters. This assessment could be another reason why left handed players are valuable. They are hard to categorize and are essentially wildcards when facing against them.
+
+LOESS Fit
+=======================================================================
+Inputs {.sidebar}
+-----------------------------------------------------------------------
+On this page, we have a graph of our data. This graph shows that a reasonable assumption can be made about the existence of a relationship between the pitches within the pitch zone that are swung at and missed and the average speed of a fastball for a given pitcher. We can also take a look at the summary statistics of our data. Finally, we have tables that show the MSE values for running LOESS for degree 1 and degree 2 with spans between 0.25 and 0.75. We can see that a span of 0.25 and degree 2 has the best overall MSE value. We will plot these on the next page. However, based on the MSE values found, we can say that LOESS seems to fit the data pretty well.
+
+We will answer the research question on the next page.
+
+Column
+-----------------------------------------------------------------------
+
+### Zone swing and miss percentage vs fastball average speed Data Plot
+```{r}
+## Plot of the data
+original<-ggplot(loess_data, aes(x = z_swing_miss_percent, y = fastball_avg_speed)) + theme_bw() + geom_point() + labs(x = "Zone swing and miss percentage", y="Average fastball speed (MPH)")
+ggplotly(original)
+```
+
+### Summary Statistics
+```{r}
+## Summary Statistics for LOESS data
+stats <- loess_data %>%
+summarise(fastballSpeedMean = mean(as.numeric(fastball_avg_speed)),
+zoneSwingAndMissPercentageMean = mean(as.numeric(z_swing_miss_percent)),
+fastballSpeedMedian = median(as.numeric(fastball_avg_speed)),
+zoneSwingAndMissPercentageMedian = median(as.numeric(z_swing_miss_percent)),
+fastballSpeedLowerQuant=quantile(as.numeric(fastball_avg_speed), 0.25, na.rm = TRUE),
+zoneSwingAndMissPercentageQuant=quantile(as.numeric(z_swing_miss_percent), 0.25,
+na.rm = TRUE),
+fastballSpeedUpperQuant=quantile(as.numeric(fastball_avg_speed), 0.75, na.rm = TRUE),
+zoneSwingAndMissPercentageUpperQuant=quantile(as.numeric(z_swing_miss_percent), 0.75,
+na.rm = TRUE))
+
+transpose <- transpose(stats)
+rownames(transpose) <- colnames(stats)
+colnames(transpose) <- rownames(stats)
+kable(transpose, caption = "Summary Statistics")
+```
+
+
+Column
+-----------------------------------------------------------------------
+
+### MSE Values for Degree differing degrees and spans
+
+```{r}
+##Displaying MSE values for both degree 1 and 2 for spans 0.25-0.75
+kable(df1, caption = "Degree 1 MSE values for spans 0.25-0.75")
+
+kable(df2, caption="Degree 2 MSE values for spans 0.25-0.75")
+```
+
+
+Loess Plots 
+==============================================================
+Input {.sidebar}
+-------------------------------------------------------------
+Here we have our two plots for the best span and the worst span, in term of MSE, we found on the prior page. We can see in the first graph that degree 2 seems to capture the deviations in our data slightly more thoroughly than degree 1. This might be the reason that the MSE is better. Regardless, we can see that both degree 1 and 2 seem to to follow of the trend pretty well. 
+
+The plot for a span of 0.75 is much more linear. Essentially, the graph is smoothed to a point where it is almost a straight line. This doesn't account for the scarcity of the data in the plot, which causes the MSE to increase. This is mentioned because the Loess function defaults for a span of 0.75. However, in this case, it is not ideal.
+
+*Research Question: Can we model a relationship between the amount of pitches thrown in the pitch zone that are swung at and missed and the average speed of a fastball for a given pitcher?*
+
+The answer to this is yes. Loess accurately depicts a trend that has developed between these two variables and can be plotted, most ideally, by using a span of 0.25 and a degree of 2. We can say that an upwards trend has been found. As zone swings and misses go up, so does the average speed of a fastball. In other words, the ball seems to become harder to hit as it is thrown faster. It is important to note that the fastball is one of the more commonly thrown pitches, which makes this analysis more relevant. For a professional teams sake, they would want their pitcher with the fastest fastball to pitch against a team with a lower percentage of missed swings in the pitch zone to increase their chances of success.  
+
+Column {data-width=650}
+--------------------------------------------------------------
+### Loess Plot for span 0.25
+```{r}
+
+##Loess plot over the data for span 0.25 and degrees 1 and 2
+loessplot1<-ggplot(loess_data, aes(x = z_swing_miss_percent, y = fastball_avg_speed)) + geom_point() +
+ggtitle("Loess plot for span 0.25") +
+geom_smooth(method = "loess", span = 0.25, se = F, method.args = list(degree = 1),
+aes(color = "degree 1")) +
+geom_smooth(method = "loess", span = 0.25, se = F, method.args = list(degree = 2),
+aes(color = "degree 2")) +
+scale_color_manual(name = "Degree", breaks = c("degree 1", "degree 2"),
+values = c("purple", "green")) +
+labs(x = "Zone swing and miss percentage", y="Average fastball speed (MPH)")+
+theme(legend.position = "bottom")
+
+ggplotly(loessplot1)
+```
+
+### Loess plot for span 0.75
+```{r}
+##Loess plot over the data for span 0.75 and degrees 1 and 2
+loessplot2<-ggplot(loess_data, aes(x = z_swing_miss_percent, y = fastball_avg_speed)) + geom_point() +
+ggtitle("Loess plot for span 0.75") +
+geom_smooth(method = "loess", span = 0.75, se = F, method.args = list(degree = 1),
+aes(color = "degree 1")) +
+geom_smooth(method = "loess", span = 0.75, se = F, method.args = list(degree = 2),
+aes(color = "degree 2")) +
+scale_color_manual(name = "Degree", breaks = c("degree 1", "degree 2"),
+values = c("purple", "green")) +
+labs(x = "Zone swing and miss percentage", y="Average fastball speed (MPH)")+
+theme(legend.position = "bottom")
+
+ggplotly(loessplot2)
+```
+
+Multiple Regression
+=======================================================================
+
+Column
+-----------------------------------------------------------------------
+
+### MSE Values for Degree differing degrees and spans
+```{r}
+pitchData = read.csv("multStats.csv")
+#Remove identifiers
+pitchData <- pitchData[, -c(1, 2, 3)]
+#Select variables
+pitch_subset <- pitchData[, c("k_percent", 
+                              "player_age", 
+                              "xwoba", 
+                              "blasts_swing", 
+                              "squared_up_swing", 
+                              "avg_swing_speed", 
+                              "z_swing_miss_percent", 
+                              "oz_swing_miss_percent",
+                              "hard_hit_percent", 
+                              "barrel_batted_rate")]
+
+# Step 1: Get a named list of summary stats for each column
+summary_list <- lapply(pitch_subset, summary)
+
+# Step 2: Convert that list to a data frame
+summary_df <- do.call(cbind, summary_list)
+
+# Step 3: Turn the matrix into a data frame with rownames as a column
+summary_df <- as.data.frame(summary_df)
+summary_df <- tibble::rownames_to_column(summary_df, var = "Statistic")
+
+# Step 4: Display using kable
+kable(summary_df, caption = "Summary Statistics of Pitching Variables")
+
+
+```
+
+### Model output
+```{r}
+#Normalize data
+pitch_subset_normalized <- data.frame(scale(pitch_subset))
+
+#Apply model
+model <- lm(k_percent ~ ., data = pitch_subset_normalized)
+
+# Tidy version of model summary
+model_tidy <- tidy(model)
+
+# Extract R² value from model summary
+r_squared <- summary(model)$r.squared
+
+# Display model summary table using kable
+kable(model_tidy, digits = 4, caption = "Linear Regression Model Summary")
+
+# Display R² below the table
+cat("\n\n**R-squared:**", round(r_squared, 4))
+
+rmse <- sqrt(mean(model$residuals^2))
+cat("\n\n**RMSE:**", round(rmse, 4))
+```
+
+### VIF
+```{r}
+# Calculate Variance Inflation Factors
+kable(vif(model))
+```
+
+Column
+-----------------------------------------------------------------------
+
+### Analysis
+
+*Research Question: Can we construct a multiple linear regression model to approximate a pitcher's strikeout rate?*
+
+First, we had to select variables to use in the multiple regression. I selected age because pitchers often lose velocity as they age. I selected in-zone and out-of-zone swing and miss rates because they measure how well a pitcher is able to deceive batters, and how hard their pitches are to make contact with. Finally, I selected xwoba, blasts per swing, squared up swing, hard hit percent, swing speed, and barrel rate because they tell us if a pitcher's pitches are easy to get quality contact on. Although many of these sound related, I calculated the Variance Inflation Factors and found them all to be below 5. We can see that our model is successful, with our $R^2$ value of 0.836 telling us that 83.6% of the variance in strikeout percentage is explained by the model. Additionally, our RMSE value of 0.404 tells us that our residuals were 0.404 standard deviations away from the mean of the normalized data. Variables such as xwoba, swing speed, and squared up swing increase as strikeout percentage decreases while the remaining variables increase with strikeout percentage. The diagnostic plots I generated below illustrate that the relationship is linear and the residuals follow a normal distribution. Finally, I generated a series of added-variable plots on the next page to further illustrate the relationships between each predictor and strikeout percentage to reaffirm their individual importance in the model. It is clear that these variables did a good job predicting a pitcher's strikeout percentage. 
+
+### Plots
+```{r}
+#Residuals vs fitted
+par(mfrow = c(2, 2))  # 2x2 grid of plots
+plot(model$fitted.values, model$residuals,
+     xlab = "Fitted Values", ylab = "Residuals",
+     main = "Residuals vs Fitted", pch = 19, col = "darkblue")
+abline(h = 0, col = "red")
+
+#Histogram
+hist(model$residuals, breaks = 30,
+     col = "lightblue", main = "Histogram of Residuals",
+     xlab = "Residuals")
+
+#QQ Plot
+qqnorm(model$residuals, main = "Q-Q Plot", pch = 19)
+qqline(model$residuals, col = "red")
+
+#Predicted vs actual
+plot(pitch_subset_normalized$k_percent, model$fitted.values,
+     xlab = "Actual", ylab = "Predicted",
+     main = "Predicted vs Actual", pch = 19, col = "darkgreen")
+abline(0, 1, col = "red")
+
+
+
+```
+
+Added variable plots
+=======================================================================
+
+```{r}
+# Produce added variable plots for multiple regression
+avPlots(model)
+```
+
+kNN classification
+=======================================================================
+
+Column
+-----------------------------------------------------------------------
+
+### Data summary
+
+```{r}
+set.seed(42)
+
+pitchData <- read.csv("knnstats.csv")
+#Remove identifiers
+pitchData <- pitchData[, -c(1, 2, 3, 4)]
+
+#Print summary
+summary_list <- lapply(pitchData, summary)
+
+summary_df <- do.call(cbind, summary_list)
+
+summary_df <- as.data.frame(summary_df)
+summary_df <- tibble::rownames_to_column(summary_df, var = "Statistic")
+
+kable(summary_df, caption = "Summary Statistics of Pitching Variables")
+```
+
+### Model output
+
+```{r}
+# Create ERA categories
+pitchData$ERA_class <- cut(pitchData$p_era,
+                           breaks = quantile(pitchData$p_era, probs = c(0, 1/3, 2/3, 1), na.rm = TRUE),
+                           labels = c("Low", "Medium", "High"),
+                           include.lowest = TRUE)
+
+# Extract numeric features (excluding ERA_class) and normalize them
+features <- pitchData[, sapply(pitchData, is.numeric)]
+features_scaled <- scale(features)
+
+# Combine back with ERA_class
+pitchData_scaled <- data.frame(ERA_class = pitchData$ERA_class, features_scaled)
+
+# Split the data (70/30)
+set.seed(123)
+train_index <- sample(1:nrow(pitchData_scaled), 0.7 * nrow(pitchData_scaled))
+train_data <- pitchData_scaled[train_index, -1]
+test_data <- pitchData_scaled[-train_index, -1]
+train_classes <- pitchData_scaled$ERA_class[train_index]
+test_classes <- pitchData_scaled$ERA_class[-train_index]
+
+# Test different k values
+accuracies <- numeric(20)
+for (k in 1:20) {
+  knn_pred <- knn(train = train_data, test = test_data, cl = train_classes, k = k)
+  accuracies[k] <- sum(knn_pred == test_classes) / length(test_classes)
+}
+
+# Report best k and accuracy
+best_k <- which.max(accuracies)
+best_accuracy <- accuracies[best_k]
+
+cat("Best k:", best_k, "\n")
+cat("Accuracy:", round(best_accuracy * 100, 2), "%\n")
+
+```
+
+### Possible k values
+
+```{r}
+# Plot accuracy vs. k
+plot(1:20, accuracies, type = "b", pch = 19, col = "blue",
+     xlab = "k (Number of Neighbors)", ylab = "Accuracy",
+     main = "KNN Accuracy vs. k")
+abline(v = best_k, col = "red", lty = 2)
+text(best_k, best_accuracy, labels = paste0("Best k = ", best_k), pos = 4, col = "red")
+
+# Re-run KNN with the best k
+knn_best <- knn(train = train_data,
+                test = test_data,
+                cl = train_classes,
+                k = best_k)
+```
+
+Column
+-----------------------------------------------------------------------
+
+### Confusion matrix
+```{r}
+# Generate confusion matrix
+CrossTable(x = knn_best, y = test_classes,
+           prop.chisq = FALSE, 
+           prop.t = FALSE, 
+           prop.r = FALSE,
+           dnn = c("Predicted", "Actual"))
+conf <- confusionMatrix(data = knn_best, reference = test_classes)
+kable(as.data.frame(conf$overall))
+
+```
+
+### Discussion
+
+*Research Question: Can we construct a k-Nearest Neighbors classification model to approximate a pitcher's earned run average (ERA)?*
+
+In order to answer this question, I selected 11 variables. I chose strikeout percentage and walk percentage because limiting baserunners should lead to a lower ERA. I chose sweet spot percent, barrel rate, hard hit percentage, EV50, xwOBA, and adjusted exit velocity because hard contact can lead to extra base hits, which could increase ERA. I chose whiff rates because whiffs can lead to strikeouts, which will lower ERA. Higher swing rates could allow pitchers to generate weak contact or strikeouts, which could also lower ERA. wOBA is based on hitting outcomes, which is also tied to ERA. To make it suitable for classification, I labeled each row as having a low (< 3.5), medium, (3.5 - 4.5), or high (> 4.5) ERA. I utilized a 70/30 split for my normalized training and testing data, and ran k-nearest neighbors for values of k between 1 and 20. I found that the best value of k was 10, and it proved to be accurate 81.2% of the time. The confusion matrix indicated that the model with k = 10 performed similarly for all 3 classes. Finally, I plotted the training points with the predicted classes, and could see visible separation between the three classes. The variables I selected were reasonably effective for predicting whether a pitcher would have a low, medium, or high ERA. 
+
+Row
+-----------------------------------------------------------------------
+
+### Testing data plot
+```{r}
+# Prepare data for visualization
+par(mfrow = c(1, 2))
+
+##Add predicted class to data
+test_data$predicted_class <- knn_best
+
+custom_colors <- c("Low" = "green", "Medium" = "blue", "High" = "red")
+
+##Plot testing data woba vs era colored by predicted class
+ggplot(test_data, aes(x = woba, y = p_era, color = predicted_class)) +
+  geom_point(size = 3, alpha = 0.7) +
+  scale_color_manual(values = custom_colors) +
+  labs(title = "Testing Data wOBA vs ERA Colored by Predicted ERA Class",
+       x = "weighted On-Base Average (wOBA)",
+       y = "Earned run average (ERA)") +
+  theme_minimal()
+```
+
+### Training data plot
+```{r}
+##Plot training data woba vs era colored by era class
+ggplot(train_data, aes(x = woba, y = p_era, color = train_classes)) +
+  geom_point(size = 3, alpha = 0.7) +
+  scale_color_manual(values = custom_colors) +
+  labs(title = "Training Data wOBA vs ERA Colored by ERA Class",
+       x = "weighted On-Base Average (wOBA)",
+       y = "Earned run average (ERA)") +
+  theme_minimal()
+```
+
+Logistic Regression
+=======================================================================
+
+Column
+-----------------------------------------------------------------------
+
+### Summary Statistics
+```{r}
+library(dplyr) 
+logistic <- read.csv("logistic.csv") 
+
+set.seed(42)
+
+logistic <- logistic[ logistic$pitch_type %in% c("FF","SL"), ]
+logistic <- logistic %>%
+  select(
+    -`last_name..first_name`, 
+    -player_id,
+    -team_name_alt,
+    -pitch_name,
+    -"pa", 
+    -"est_ba",
+    - "woba",
+    - "ba",
+    - slg,
+    - k_percent,
+    - put_away,
+    -run_value_per_100,
+    -est_slg,
+    -est_woba,
+    -pitch_usage
+    
+  )
+pitch_type <- logistic %>%
+  select(
+    - pitch_type
+    
+  )
+
+summary_list <- lapply(pitch_type, summary)
+
+summary_df <- do.call(cbind, summary_list)
+
+summary_df <- as.data.frame(summary_df)
+summary_df <- tibble::rownames_to_column(summary_df, var = "Statistic")
+
+kable(summary_df, caption = "Summary Statistics of Pitching Variables")
+
+```
+
+### Model output
+```{r}
+logistic$target <- ifelse(logistic$pitch_type=="FF", 1L, 0L)
+model <- glm(target ~run_value + pitches+ whiff_percent + hard_hit_percent, data=logistic, family=binomial )
+summary(model)
+
+# 1. EXTRACT COEFFICIENTS 
+coef_tbl <- tidy(model) %>%
+  select(term, estimate) %>%
+  rename(
+    Predictor   = term,
+    Coefficient = estimate
+  )
+
+coef_tbl %>%
+  kable(
+    format   = "html",
+    caption  = "Model Coefficients",
+    digits   = 3,
+    booktabs = TRUE
+  ) %>%
+  kable_styling(full_width = FALSE)
+
+# 2. EXTRACT MODEL FIT STATISTICS
+info_tbl <- data.frame(
+  Statistic = c(
+    "Null Deviance",
+    "Residual Deviance",
+    "Fisher Scoring Iterations"
+  ),
+  Value = c(
+    model$null.deviance,
+    model$deviance,
+    model$iter
+  )
+)
+
+info_tbl %>%
+  kable(
+    format   = "html",
+    caption  = "Model Fit Statistics",
+    digits   = 3,
+    booktabs = TRUE
+  ) %>%
+  kable_styling(full_width = FALSE)
+```
+
+Column
+-----------------------------------------------------------------------
+
+### Confusion matrix
+```{r}
+# Generate confusion matrix for logistic regression
+logistic$pred_class <- factor(
+  ifelse(logistic$pitch_type > 0.48, "fastball", "slider"),
+  levels = c("slider","fastball")
+)
+logistic$truth <- factor(
+  logistic$target,
+  levels = c(0,1),
+  labels = c("slider","fastball")
+)
+confusion_mat <- confusionMatrix(
+  data = logistic$pred_class,
+  reference = logistic$truth,
+  positive = "fastball"
+)
+print(confusion_mat)
+cm <- confusion_mat$table
+kable(cm, caption="Confusion Matrix", booktabs=TRUE) %>%
+  kable_styling(position="center", full_width=FALSE)
+```
+
+### Discussion
+*Research Question: Can we use logistic regression method to classify the pitch type (either 4-seam fastball or slider) based on run value, pitches, whiff percent, and hard hit percent?*
+
+I began by focusing on just those two pitch types—4-seam fastballs and sliders—because they consistently generate the highest whiff rates, making them prime candidates for binary classification. After filtering my dataset to include only FF and SL pitches, I coded fastball = 1 and slider = 0 and fit a logistic model with the four predictors:Run Value, Total Pitches, Whiff % and Hard Hit %. After running the regression model, I notice that every one-percentage-point increase in swing-and-miss rate reduces the odds that a given pitch is a 4-seam fastball by about 23 %, perfectly reflecting the fact that sliders tend to generate substantially more whiffs than straight fastballs. Also the ROC curve yielded an AUC of 0.964, indicating strong discrimination between the two pitch types.I then examine the sensitivity–specificity trade-off: Youden’s J suggested an optimal cutoff around 0.48, balancing true-fastball detection against false positives.
+
+Logistic Regression Plots
+=======================================================================
+
+Column
+-----------------------------------------------------------------------
+### Diagnose plots 
+```{r}
+library(statmod)
+rqresiduals <- qresiduals(model)
+par(mfrow = c(1,2))
+plot(model$fitted.values, rqresiduals, pch = 16,
+     main = "R.Q. Residuals vs. Fitted Values",
+     xlab = 'Fitted Values', ylab = 'Randomized QuantileResiduals')
+qqnorm(rqresiduals, ylim =c(-3,3))
+abline(0,1, col = 'red')
+```
+
+### Probability plots
+```{r}
+logistic <- logistic %>%
+  mutate(
+    pred_prob  = predict(model, type = "response"),
+    truth       = factor(target, levels=c(0,1), labels=c("slider","4-seam"))
+  )
+
+p_whiff <- ggplot(logistic, aes(x = whiff_percent, y = target)) +
+  geom_jitter(height = 0.02, alpha = 0.4) +
+  geom_smooth(
+    method      = "glm",
+    method.args = list(family = "binomial"),
+    se          = TRUE,
+    color       = "darkblue"
+  ) +
+  labs(
+    title = "Predicted Probability vs. Whiff %",
+    x     = "Whiff Percentage",
+    y     = NULL
+  )
+p_whiff
+
+```
+
+Column
+-----------------------------------------------------------------------
+
+### Best Threshold
+
+```{r}
+# Calculate ROC curve and AUC
+roc_obj <- roc(
+  response = logistic$truth,
+  predictor = logistic$pred_prob,
+  levels = c("slider","4-seam"),
+  direction = "<"
+)
+
+# extract AUC
+auc_val <- auc(roc_obj)
+cat("AUC =", round(auc_val,3), "\n")
+
+# FIND “BEST” THRESHOLD 
+best <- coords(
+  roc_obj,
+  x      = "best",
+  best.method = "youden",
+  ret    = c("threshold","sensitivity","specificity")
+)
+print(best)
+
+
+```
+
+### ROC plots
+```{r}
+# PLOT ROC CURVE 
+plot(
+  roc_obj,
+  print.auc    = TRUE,
+  print.auc.y  = 0.4,
+  legacy.axes  = TRUE,
+  main         = sprintf("ROC Curve (AUC = %.3f)", auc_val)
+)
+```
+
+Ridge Regression
+=======================================================================
+
+Column
+-----------------------------------------------------------------------
+
+### Summary Statistics
+```{r}
+ridge_dat <- read.csv("ridge.csv")
+ridge_dat <- ridge_dat[, -c(1, 2, 3)]
+summary_list <- lapply(ridge_dat, summary)
+summary_df <- do.call(cbind, summary_list)
+summary_df <- as.data.frame(summary_df)
+summary_df <- tibble::rownames_to_column(summary_df, var = "Statistic")
+kable(summary_df, caption = "Summary Statistics of Pitching Variables")
+```
+
+### Model Outputs
+```{r}
+# Prepare data for ridge regression
+X <- model.matrix(pa ~ ., data = ridge_dat)[, -1]
+
+# Response vector
+y <- ridge_dat$pa
+set.seed(123)
+train_ix   <- sample(seq_len(nrow(X)), size = 0.7 * nrow(X))
+X_train    <- X[train_ix, ]
+y_train    <- y[train_ix]
+X_test     <- X[-train_ix, ]
+y_test     <- y[-train_ix]
+
+# Cross‐validate to pick λ (penalty)
+cv_pois <- cv.glmnet(
+  x       = X_train,
+  y       = y_train,
+  family  = "poisson",
+  alpha   = 0,        # alpha = 0 → ridge
+  nfolds  = 10
+)
+
+best_lambda <- cv_pois$lambda.min
+cat("Best λ:", best_lambda, "\n")
+
+# Fit final Poisson‐ridge model
+fit_pois <- glmnet(
+  x       = X_train,
+  y       = y_train,
+  family  = "poisson",
+  alpha   = 0,
+  lambda  = best_lambda
+)
+
+# Inspect coefficients 
+coef(fit_pois)
+pred <- predict(fit_pois, newx = X_test, type = "response")
+
+# Compute Mean Absolute Error
+mae <- mean(abs(y_test - pred))
+cat("Test MAE:", round(mae, 2), "\n")
+# Print out pseudo-Rsquared
+null_mod  <- glm(y_train ~ 1, family = poisson)
+null_dev  <- deviance(null_mod)
+mod_dev   <- deviance(fit_pois, newx = X_train, newy = y_train)
+pseudoR2 <- 1 - (mod_dev / null_dev)
+cat("Train pseudo-R²:", round(pseudoR2, 3), "\n")
+```
+
+Column
+-----------------------------------------------------------------------
+
+### Diagnose plot
+```{r}
+# Prepare diagnostic data frame
+test_df <- ridge_dat[-train_ix, ]  
+
+# Build diag_df with matching lengths:
+diag_df <- data.frame(
+  observed  = y_test,                    
+  predicted = as.numeric(pred),    
+  residual  = as.numeric(y_test - pred),
+  ISO       = test_df$isolated_power,     
+  Sprint    = test_df$sprint_speed       
+)
+# Observed vs. Predicted
+p1 <- ggplot(diag_df, aes(x = observed, y = predicted)) +
+  geom_point(alpha = 0.6) +
+  geom_abline(slope = 1, intercept = 0, linetype = "dashed") +
+  labs(title = "Observed vs. Predicted PA",
+       x = "Observed PA",
+       y = "Predicted PA")
+
+# Residuals vs. Predicted 
+p2 <- ggplot(diag_df, aes(x = predicted, y = residual)) +
+  geom_point(alpha = 0.6) +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  labs(title = "Residuals vs. Predicted",
+       x = "Predicted PA",
+       y = "Residuals")
+
+
+#  QQ-Plot of Residuals 
+p3 <- ggplot(diag_df, aes(sample = residual)) +
+  stat_qq() +
+  stat_qq_line() +
+  labs(title = "QQ-Plot of Residuals")
+
+# Arrange all plots
+grid.arrange(p1, p2, p3,ncol = 2)
+```
+
+### Prediction Plot
+
+```{r}
+# Create prediction visualization
+diag_df <- data.frame(
+  ISO       = test_df$isolated_power,
+  Sprint    = test_df$sprint_speed,
+  predicted = as.numeric(pred)
+)
+
+# Create a simple “fast” vs. “slow” factor for shape
+diag_df$sprint_group <- factor(
+  ifelse(diag_df$Sprint > median(diag_df$Sprint), "Fast", "Slow"),
+  levels = c("Slow","Fast")
+)
+
+# Plot: ISO on x, predicted PA on y, color by Sprint, shape by sprint_group
+ggplot(diag_df, aes(x = ISO, y = predicted,
+                    color = Sprint, shape = sprint_group)) +
+  geom_point(size = 3, alpha = 0.8) +
+  scale_color_viridis(option = "plasma", name = "Sprint Speed") +
+  scale_shape_manual(values = c(16, 17), name = "Sprint Group") +
+  labs(
+    title = "Predicted Plate Appearances vs. ISO",
+    subtitle = "Point color = Sprint Speed; Shape = Fast vs. Slow",
+    x = "Isolated Power (std)",
+    y = "Predicted PA"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title   = element_text(face = "bold", size = 14),
+    plot.subtitle= element_text(size = 10),
+    legend.position = "right"
+  )
+```
+
+Column
+-----------------------------------------------------------------------
+
+### Discussion
+*Research Question: Can ridge regression predict a hitter’s seasonal Plate Appearances using several metrics?*
+
+I began by zeroing in on two key metrics—isolated power (ISO) and sprint speed because in my initial ridge‐penalized Poisson fit they emerged with the largest standardized coefficients, suggesting they’d be the strongest levers on playing time. After standardizing both predictors and splitting the data 70/30 into training and test sets, I fit a Poisson‐ridge model to seasonal Plate Appearances. The final coefficients were β_ISO = 0.0226 and β_sprint = 0.00935. On the log scale, a one–standard‐deviation bump in ISO translates to a 2.3 percent increase in expected PAs , while a one‐SD rise in sprint speed yields a 0.94 percent boos.The model explained roughly 35 percent of deviance, indicating solid but not perfect predictive power. To make these effects concrete, I plotted predicted PAs against ISO, colored points by sprint speed, and used triangles for above‐median runners versus circles for below‐median. The resulting scatter vividly illustrates how power and speed combine to elevate a hitter’s opportunity at the plate.
+
+

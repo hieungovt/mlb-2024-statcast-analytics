@@ -1,0 +1,39 @@
+# R specific
+.Rhistory
+.Rapp.history
+.RData
+.Ruserdata
+.Rproj.user/
+
+# R package files
+*.Rcheck/
+*.tar.gz
+
+# Compiled files
+*.o
+*.so
+*.dll
+
+# Temporary files
+*~
+.~lock.*
+
+# Session Data files
+.RData
+
+# Output files from R CMD build
+/*.tar.gz
+
+# Output files from R CMD check
+/*.Rcheck/
+
+# IDE
+.vscode/
+*.Rproj
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Rendered output (uncomment if you don't want to track HTML output)
+# *.html
